@@ -37,7 +37,12 @@ async def metrics_middleware(request: Request, call_next):
 
 @app.get("/")
 def root() -> dict:
-    return {"service": "ai-service", "version": VERSION, "model_version": MODEL_VERSION}
+    return {
+        "service": "ai-service",
+        "version": VERSION,
+        "model_version": MODEL_VERSION,
+        "status": "placeholder: the model arrives in step 5",
+    }
 
 
 @app.get("/health")
