@@ -45,13 +45,15 @@ def root() -> dict:
     }
 
 
-@app.get("/health")
+# GET and HEAD: uptime checkers (UptimeRobot, load balancers) often probe with HEAD.
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health() -> dict:
     """Liveness: the process is up."""
     return {"status": "ok"}
 
 
-@app.get("/ready")
+# GET and HEAD: uptime checkers (UptimeRobot, load balancers) often probe with HEAD.
+@app.api_route("/ready", methods=["GET", "HEAD"])
 def ready() -> dict:
     """Readiness: ready to serve. Step 5: only once the model is loaded."""
     return {"status": "ready"}

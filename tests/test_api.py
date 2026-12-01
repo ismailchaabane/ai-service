@@ -11,6 +11,12 @@ def test_health():
     assert r.json() == {"status": "ok"}
 
 
+def test_health_answers_head():
+    # UptimeRobot probes with HEAD; FastAPI's @app.get alone answers 405 (troubleshooting #21).
+    assert client.head("/health").status_code == 200
+    assert client.head("/ready").status_code == 200
+
+
 def test_ready():
     assert client.get("/ready").status_code == 200
 
