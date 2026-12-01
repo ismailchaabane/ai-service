@@ -1,20 +1,33 @@
 [project]
 name = "ai-service"
 version = "0.1.0"
-description = "ML model served on the platform. Step 3: placeholder (health + metrics) to prove the GitOps pipeline."
+description = "Phishing URL detector: FastAPI service + training pipeline (MLflow registry)."
 requires-python = ">=3.12,<3.13"
+# Serving. Exact versions come from uv.lock; training uses the SAME lock, so the pickled model is
+# always loaded with the library versions it was trained with.
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
     "prometheus-client>=0.21",
+    "scikit-learn>=1.9",
+    "lightgbm>=4.6",
+    "numpy>=2.3",
+    "tldextract>=5.3",
+    "mlflow-skinny==3.18.0", # loads models:/phishing-url-detector@champion; same version as the server
 ]
 
 [dependency-groups]
+train = [
+    "pandas>=2.3",
+]
 dev = [
     "pytest>=8",
     "httpx>=0.27",
     "ruff>=0.8",
 ]
+
+[tool.uv]
+default-groups = ["dev", "train"]
 
 [tool.ruff]
 line-length = 110
@@ -25,7 +38,8 @@ select = ["E", "F", "I", "B", "UP", "S"]
 ignore = ["S104"] # binding 0.0.0.0 is intended inside a container
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101"] # assert is how pytest works
+"tests/*" = ["S101", "S311"] # assert is how pytest works; random = test data, not security
+"training/*" = ["S301"] # pickle: models are loaded only from our own authenticated registry
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

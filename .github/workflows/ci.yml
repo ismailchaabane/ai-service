@@ -1,7 +1,8 @@
 name: ci
 
-# lint + tests -> image tagged with the git SHA -> Trivy scan (fails on CRITICAL) -> push to GHCR
-# -> commit the new tag into platform-infra -> ArgoCD deploys it. CI never touches the cluster.
+# lint + tests -> two images tagged with the git SHA (serve: the API, train: the training job; same lock,
+# same code) -> Trivy scan (fails on CRITICAL) -> push to GHCR -> commit the new tags into platform-infra
+# -> ArgoCD deploys them. CI never touches the cluster.
 
 on:
   pull_request:
@@ -13,6 +14,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/ai-service
+  TRAIN_IMAGE: ghcr.io/${{ github.repository_owner }}/ai-service-train
   TRIVY_VERSION: "0.76.2"
   # sha256 of trivy_<version>_Linux-64bit.tar.gz, checked here instead of trusting a mutable action tag.
   TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
@@ -26,6 +28,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --frozen
+        env:
+          MLFLOW_DISABLE_AGENT_HINT: "1"
       - name: ruff
         run: |
           uv run ruff check .
@@ -49,10 +53,11 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: build
+      - name: build (serve)
         uses: docker/build-push-action@v6
         with:
           context: .
+          target: serve
           load: true
           tags: ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
           build-args: APP_VERSION=${{ steps.meta.outputs.tag }}
@@ -62,8 +67,28 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: build (train)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: train
+          load: true
+          tags: ${{ env.TRAIN_IMAGE }}:${{ steps.meta.outputs.tag }}
+          build-args: APP_VERSION=${{ steps.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: smoke test (train image imports everything)
+        run: docker run --rm --entrypoint python "$TRAIN_IMAGE:${{ steps.meta.outputs.tag }}" -c "import training.train, lightgbm, mlflow"
+
       - name: image size
-        run: docker image ls "$IMAGE:${{ steps.meta.outputs.tag }}" --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          for i in "$IMAGE" "$TRAIN_IMAGE"; do
+            docker image ls "$i:${{ steps.meta.outputs.tag }}" --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: install trivy (pinned + checksum)
         run: |
@@ -73,13 +98,17 @@ jobs:
           tar -xzf "$f" trivy && sudo mv trivy /usr/local/bin/
 
       - name: trivy scan (fail on CRITICAL)
-        run: trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed --no-progress "$IMAGE:${{ steps.meta.outputs.tag }}"
+        run: |
+          for i in "$IMAGE" "$TRAIN_IMAGE"; do
+            trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed --no-progress "$i:${{ steps.meta.outputs.tag }}"
+          done
 
       - name: push
         if: github.event_name == 'push'
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker push "$IMAGE:${{ steps.meta.outputs.tag }}"
+          docker push "$TRAIN_IMAGE:${{ steps.meta.outputs.tag }}"
 
   deploy:
     # GitOps: CI only changes git. ArgoCD sees the new tag in platform-infra and rolls it out.
@@ -104,6 +133,9 @@ jobs:
           f=clusters/prod/apps/ai-service/values-prod.yaml
           sed -i -E "s/^(\s*tag:\s*).*/\1\"${TAG}\"/" "$f"
           grep -n 'tag:' "$f"
+          t=clusters/prod/apps/ml-training/kustomization.yaml
+          sed -i -E "s/^(\s*newTag:\s*).*/\1\"${TAG}\"/" "$t"
+          grep -n 'newTag:' "$t"
           git config user.name  "ai-service-ci"
           git config user.email "ai-service-ci@users.noreply.github.com"
           git commit -am "ai-service: deploy ${TAG}" -m "From ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}"
