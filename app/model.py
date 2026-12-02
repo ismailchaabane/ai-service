@@ -1,0 +1,116 @@
+"""Load the champion model from the MLflow registry and follow promotions.
+
+* Start: load ``models:/<name>@champion`` (the version's tag ``threshold`` is the operating point).
+* Every MODEL_POLL_SECONDS: ask MLflow which version the alias points to. If it changed (a new model passed
+  the gate, or someone rolled back), load it and swap atomically. Requests never see a half-loaded model.
+* MLflow down: keep serving the model already in memory, count the failure, retry next poll. A pod that
+  starts while MLflow is down stays not-ready (no model to serve); running pods keep serving.
+
+Models are pickles: loading one runs code, so only our own registry is trusted (authenticated, the
+``ai-service`` MLflow user can only read, only the trainer can register versions; see docs/model-card.md).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass
+
+from prometheus_client import Counter, Gauge
+
+log = logging.getLogger("ai-service.model")
+
+MODEL_NAME = os.getenv("MODEL_NAME", "phishing-url-detector")
+MODEL_ALIAS = os.getenv("MODEL_ALIAS", "champion")
+POLL_SECONDS = float(os.getenv("MODEL_POLL_SECONDS", "300"))  # a promotion reaches pods within 5 min
+
+LOADED_VERSION = Gauge("ai_service_model_version", "Model version currently served (0 = none)")
+LOADED_AT = Gauge("ai_service_model_loaded_timestamp_seconds", "When the served model was loaded")
+MODEL_CREATED = Gauge(
+    "ai_service_model_created_timestamp_seconds",
+    "When the served model version was registered (training time)",
+)
+LOADS = Counter("ai_service_model_loads_total", "Model loads", ["result"])  # ok | error
+POLLS = Counter("ai_service_model_polls_total", "Registry checks for a new champion", ["result"])
+
+
+@dataclass(frozen=True)
+class Loaded:
+    detector: object  # app.features.PhishingDetector
+    version: str
+    threshold: float
+    candidate: str
+
+
+class ModelHolder:
+    def __init__(self) -> None:
+        self._current: Loaded | None = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self.enabled = bool(os.getenv("MLFLOW_TRACKING_URI"))
+
+    @property
+    def current(self) -> Loaded | None:
+        return self._current  # a single reference read: atomic
+
+    def set(self, loaded: Loaded) -> None:
+        """Swap in a model (also used by tests)."""
+        with self._lock:
+            self._current = loaded
+        LOADED_VERSION.set(float(loaded.version) if loaded.version.isdigit() else 0)
+        LOADED_AT.set(time.time())
+
+    def _champion(self):
+        from mlflow import MlflowClient
+
+        return MlflowClient().get_model_version_by_alias(MODEL_NAME, MODEL_ALIAS)
+
+    def _load(self, mv) -> None:
+        import mlflow.sklearn
+
+        t = time.perf_counter()
+        detector = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}/{mv.version}")
+        threshold = float(mv.tags.get("threshold", getattr(detector, "threshold", 0.5)))
+        self.set(Loaded(detector, str(mv.version), threshold, mv.tags.get("candidate", "?")))
+        MODEL_CREATED.set(mv.creation_timestamp / 1000)
+        LOADS.labels("ok").inc()
+        log.info("loaded %s v%s (%s), threshold %.4f, %.1f s", MODEL_NAME, mv.version,
+                 mv.tags.get("candidate"), threshold, time.perf_counter() - t)  # fmt: skip
+
+    def refresh(self) -> None:
+        """One registry check; load if the champion changed. Never raises."""
+        try:
+            mv = self._champion()
+            POLLS.labels("ok").inc()
+        except Exception:  # noqa: BLE001 (MLflow down/unreachable: keep serving)
+            POLLS.labels("error").inc()
+            log.warning("registry check failed; keeping model %s", getattr(self.current, "version", None))
+            return
+        cur = self.current
+        if cur is not None and cur.version == str(mv.version):
+            return
+        try:
+            self._load(mv)
+        except Exception:  # noqa: BLE001
+            LOADS.labels("error").inc()
+            log.exception(
+                "loading %s v%s failed; keeping %s", MODEL_NAME, mv.version, getattr(cur, "version", None)
+            )
+
+    def start(self) -> None:
+        if not self.enabled:
+            log.warning("MLFLOW_TRACKING_URI not set: no model, /predict answers 503")
+            return
+        self.refresh()
+
+        def loop():
+            # No model yet (MLflow was down at start): retry every 15 s, then settle to the normal poll.
+            while not self._stop.wait(POLL_SECONDS if self.current else 15):
+                self.refresh()
+
+        threading.Thread(target=loop, name="model-poller", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()

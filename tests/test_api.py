@@ -34,3 +34,66 @@ def test_metrics_count_requests_by_route():
     assert "ai_service_info" in text
     # /metrics itself is not counted (scrapes would drown real traffic)
     assert 'path="/metrics"' not in text
+
+
+# --- /predict -------------------------------------------------------------------------------------
+
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+
+from app.features import PhishingDetector  # noqa: E402
+from app.main import model  # noqa: E402
+from app.model import Loaded  # noqa: E402
+
+
+class _KeywordModel:
+    """Stands in for the trained pipeline: 'login' in the host -> 0.9, else 0.1."""
+
+    def predict_proba(self, hosts):
+        p = np.array([0.9 if "login" in h else 0.1 for h in hosts])
+        return np.column_stack([1 - p, p])
+
+
+@pytest.fixture
+def loaded():
+    det = PhishingDetector(_KeywordModel(), frozenset({"google.com"}), threshold=0.5)
+    model.set(Loaded(det, "7", 0.5, "test"))
+    yield
+    model._current = None
+
+
+def test_predict_without_model_is_503():
+    model._current = None
+    assert client.post("/predict", json={"url": "https://example.com"}).status_code == 503
+
+
+def test_predict_verdicts(loaded):
+    r = client.post("/predict", json={"url": "https://secure-login.example.top/x?y=1"}).json()
+    assert r == {"host": "secure-login.example.top", "score": 0.9, "verdict": "phishing", "threshold": 0.5,
+                 "reason": "model", "model_version": "7"}  # fmt: skip
+    r = client.post("/predict", json={"url": "example.com"}).json()
+    assert r["verdict"] == "legitimate" and r["reason"] == "model"
+
+
+def test_predict_allowlist(loaded):
+    r = client.post("/predict", json={"url": "https://accounts.google.com/login"}).json()
+    assert r["verdict"] == "legitimate" and r["reason"] == "allowlist" and r["score"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"url": ""}, {"url": "x" * 3000}, {"url": 123}, {"url": "http://"}, {"url": "http://[::1"}]
+)
+def test_predict_rejects_bad_input(loaded, body):
+    assert client.post("/predict", json=body).status_code == 422
+
+
+def test_predict_metrics(loaded):
+    client.post("/predict", json={"url": "https://login.evil.top"})
+    text = client.get("/metrics").text
+    assert 'ai_service_predictions_total{reason="model",verdict="phishing"}' in text
+    assert "ai_service_prediction_score_bucket" in text
+    assert "ai_service_model_version 7.0" in text
+
+
+def test_ready_reports_model(loaded):
+    assert client.get("/ready").json() == {"status": "ready", "model_version": "7"}
