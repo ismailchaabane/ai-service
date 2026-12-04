@@ -22,7 +22,6 @@ import argparse
 import json
 import logging
 import os
-import pickle
 import random
 import time
 from dataclasses import asdict, dataclass, field
@@ -30,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import skops.io
 from lightgbm import LGBMClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
@@ -47,6 +47,7 @@ from app.features import (
     normalize_host,
     site_domain,
 )
+from app.modelio import TRUSTED_TYPES
 from training import gate
 from training.data import (
     ALLOWLIST_TOP_N,
@@ -241,7 +242,7 @@ def evaluate(
         test_precision=t_prec, test_pr_auc=float(average_precision_score(yt, st)),
         test_roc_auc=float(roc_auc_score(yt, st)), sanity_flagged=len(flagged), sanity_total=len(sanity),
         sanity_flagged_model_only=model_only, test_allowlist_missed=missed,
-        latency_p50_ms=p50, latency_p99_ms=p99, model_mb=len(pickle.dumps(detector)) / 1e6,
+        latency_p50_ms=p50, latency_p99_ms=p99, model_mb=len(skops.io.dumps(detector)) / 1e6,
         train_seconds=train_s, sanity_flagged_hosts=flagged,
     )  # fmt: skip
 
@@ -320,7 +321,8 @@ def main() -> int:
         info = mlflow.sklearn.log_model(
             model, name="model", registered_model_name=MODEL_NAME, input_example=example,
             signature=infer_signature(example, model.predict_proba(example)[:, 1]),
-            pip_requirements=["scikit-learn", "lightgbm", "tldextract", "numpy"],
+            pip_requirements=["scikit-learn", "lightgbm", "tldextract", "numpy", "skops"],
+            serialization_format="skops", skops_trusted_types=TRUSTED_TYPES,  # see app/modelio.py
         )  # fmt: skip
         version = str(info.registered_model_version)
         log.info("registered %s version %s (run %s)", MODEL_NAME, version, parent.info.run_id)

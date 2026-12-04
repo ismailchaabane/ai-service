@@ -14,6 +14,7 @@ dependencies = [
     "numpy>=2.3",
     "tldextract>=5.3",
     "mlflow-skinny==3.18.0", # loads models:/phishing-url-detector@champion; same version as the server
+    "skops>=0.13",
 ]
 
 [dependency-groups]
@@ -39,7 +40,6 @@ ignore = ["S104"] # binding 0.0.0.0 is intended inside a container
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S311"] # assert is how pytest works; random = test data, not security
-"training/*" = ["S301"] # pickle: models are loaded only from our own authenticated registry
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

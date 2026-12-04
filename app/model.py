@@ -6,8 +6,9 @@
 * MLflow down: keep serving the model already in memory, count the failure, retry next poll. A pod that
   starts while MLflow is down stays not-ready (no model to serve); running pods keep serving.
 
-Models are pickles: loading one runs code, so only our own registry is trusted (authenticated, the
-``ai-service`` MLflow user can only read, only the trainer can register versions; see docs/model-card.md).
+Models are skops files loaded with the allow-list in app/modelio.py (not the one stored in the model),
+and come only from our own registry (authenticated, the ``ai-service`` MLflow user can only read, only
+the trainer can register versions; see docs/model-card.md).
 """
 
 from __future__ import annotations
@@ -68,10 +69,17 @@ class ModelHolder:
         return MlflowClient().get_model_version_by_alias(MODEL_NAME, MODEL_ALIAS)
 
     def _load(self, mv) -> None:
-        import mlflow.sklearn
+        import tempfile
+
+        import mlflow.artifacts
+
+        from app.modelio import load_dir
 
         t = time.perf_counter()
-        detector = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}/{mv.version}")
+        with tempfile.TemporaryDirectory() as d:
+            # Our own trusted-types list, not the one stored in the model (see app/modelio.py).
+            mlflow.artifacts.download_artifacts(f"models:/{MODEL_NAME}/{mv.version}", dst_path=d)
+            detector = load_dir(d)
         threshold = float(mv.tags.get("threshold", getattr(detector, "threshold", 0.5)))
         self.set(Loaded(detector, str(mv.version), threshold, mv.tags.get("candidate", "?")))
         MODEL_CREATED.set(mv.creation_timestamp / 1000)
