@@ -50,9 +50,12 @@ Four candidates are trained on every run; the best on validation is registered:
 | Candidate | Test recall @ 1% FPR | Notes |
 |---|---|---|
 | rules baseline (hand-written score) | 0.458 | the bar a model must beat |
-| logistic regression, character n-grams | 0.591 | |
+| logistic regression, character n-grams (hashed) | 0.577 | |
 | LightGBM, 20 hostname features | 0.567 | |
-| **logistic regression, n-grams + features** | **0.614** | PR-AUC 0.883, 0/60 sanity flagged, p99 ~4 ms (2026-12-02) |
+| **logistic regression, n-grams + features** | **0.614** | PR-AUC 0.883, FPR 1.18%, 0/60 sanity flagged, p99 2.7 ms, 41.5 MB (2026-12-05) |
+
+Character 2-5-grams are **hashed** into 2^20 buckets, then TF-IDF weighted (no vocabulary: a 300k-entry
+vocabulary made the skops file 538 MB; hashed, the model is 41.5 MB and loads in under 1 s).
 
 Features: host/label lengths, digit and hyphen counts, entropy, vowel ratio, longest consonant run, IP host,
 punycode, risky / common TLD, phishing keywords, a brand name outside the registered domain, free hosting

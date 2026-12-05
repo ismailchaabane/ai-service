@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 import skops.io
 from lightgbm import LGBMClassifier
-from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.feature_extraction.text import HashingVectorizer, TfidfTransformer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
@@ -65,6 +65,7 @@ MODEL_NAME = "phishing-url-detector"
 EXPERIMENT = "phishing-url-detector"
 TARGET_FPR = 0.01
 SEED = 42
+N_HASH_FEATURES = 2**20  # ~1M buckets: few collisions for ~300k useful n-grams
 SANITY_FILE = Path(__file__).with_name("sanity_legit_urls.txt")
 
 # Counterfactual augmentation: in the data, legit hosts almost never have a subdomain, phishing hosts
@@ -100,6 +101,17 @@ class Result:
         return {k: float(v) for k, v in asdict(self).items() if isinstance(v, int | float)}
 
 
+def char_ngrams() -> Pipeline:
+    """Character 2-5-grams, TF-IDF weighted. Hashed instead of a vocabulary: TfidfVectorizer keeps a dict of
+    300k n-grams plus every dropped n-gram (stop_words_), which skops writes entry by entry: 38 s and
+    538 MB to save, 31 s to load (troubleshooting #28). Hashing keeps only a fixed-size idf array."""
+    return Pipeline([
+        ("hash", HashingVectorizer(analyzer="char", ngram_range=(2, 5), n_features=N_HASH_FEATURES,
+                                   alternate_sign=False, norm=None, dtype=np.float32)),
+        ("tfidf", TfidfTransformer(sublinear_tf=True)),
+    ])  # fmt: skip
+
+
 def candidates() -> dict[str, Pipeline]:
     return {
         "rules": Pipeline([("norm", HostNormalizer()), ("feat", HostFeatures()), ("clf", RulesScorer())]),
@@ -108,14 +120,7 @@ def candidates() -> dict[str, Pipeline]:
                 ("norm", HostNormalizer()),
                 (
                     "tfidf",
-                    TfidfVectorizer(
-                        analyzer="char",
-                        ngram_range=(2, 5),
-                        min_df=3,
-                        max_features=300_000,
-                        sublinear_tf=True,
-                        dtype=np.float32,
-                    ),
+                    char_ngrams(),
                 ),
                 ("clf", LogisticRegression(C=4.0, max_iter=3000)),
             ]
@@ -129,14 +134,7 @@ def candidates() -> dict[str, Pipeline]:
                         [
                             (
                                 "tfidf",
-                                TfidfVectorizer(
-                                    analyzer="char",
-                                    ngram_range=(2, 5),
-                                    min_df=3,
-                                    max_features=300_000,
-                                    sublinear_tf=True,
-                                    dtype=np.float32,
-                                ),
+                                char_ngrams(),
                             ),
                             ("feat", Pipeline([("f", HostFeatures()), ("scale", StandardScaler())])),
                         ]
