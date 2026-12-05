@@ -94,7 +94,7 @@ live. What is measured (Grafana → *AI model*; alerts in `platform-infra`
 
 - served version on every pod, model age (alert after 15 days without a new champion), load / registry failures;
 - verdict mix (alert when the phishing share in 6 h is > 2x or < 0.5x the 7-day share) and score distribution;
-- inference time (alert at p99 > 50 ms) and the prediction SLO: 99% of `/predict` < 100 ms.
+- inference time (alert at p99 > 50 ms over 30 min, with ≥ 300 calls) and the prediction SLO: 99% of `/predict` < 100 ms.
 
 ## Limitations
 
