@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
-from mlflow.exceptions import MlflowException
+from mlflow.exceptions import RestException
 from prometheus_client import REGISTRY
 
 import app.model as m
@@ -53,15 +53,33 @@ def test_registry_down_keeps_serving(holder, monkeypatch):
     assert holder.current.version == "1" and polls("error") == before + 1
 
 
-def test_missing_alias_is_not_counted_as_registry_down(holder, monkeypatch):
+# The exact JSON MLflow 3.18 answers (checked against the live server during postmortem 2).
+MISSING = [
+    {"error_code": "INVALID_PARAMETER_VALUE", "message": "Registered model alias champoin not found."},
+    {"error_code": "RESOURCE_DOES_NOT_EXIST", "message": "Registered Model with name=nope not found"},
+]
+
+
+@pytest.mark.parametrize("payload", MISSING)
+def test_missing_alias_is_not_counted_as_registry_down(holder, monkeypatch, payload):
     def missing():
-        raise MlflowException("alias champoin not found", error_code="RESOURCE_DOES_NOT_EXIST")
+        raise RestException(payload)
 
     monkeypatch.setattr(holder, "_champion", missing)
     before_err, before_nf = polls("error"), polls("not_found")
     holder.refresh()
     assert holder.current.version == "1"
     assert polls("not_found") == before_nf + 1 and polls("error") == before_err
+
+
+def test_other_mlflow_errors_still_count_as_registry_errors(holder, monkeypatch):
+    def invalid():
+        raise RestException({"error_code": "INVALID_PARAMETER_VALUE", "message": "bad request"})
+
+    monkeypatch.setattr(holder, "_champion", invalid)
+    before = polls("error")
+    holder.refresh()
+    assert polls("error") == before + 1
 
 
 def test_failed_load_keeps_previous_model(holder, monkeypatch):

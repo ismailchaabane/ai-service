@@ -39,6 +39,13 @@ POLLS = Counter(
 )  # ok | not_found | error
 
 
+def _is_not_found(e: Exception) -> bool:
+    """MLflow answered: no such model (RESOURCE_DOES_NOT_EXIST) or no such alias (MLflow 3.18 answers
+    INVALID_PARAMETER_VALUE "Registered model alias <x> not found.")."""
+    code = getattr(e, "error_code", "")
+    return code == "RESOURCE_DOES_NOT_EXIST" or (code == "INVALID_PARAMETER_VALUE" and "not found" in str(e))
+
+
 @dataclass(frozen=True)
 class Loaded:
     detector: object  # app.features.PhishingDetector
@@ -97,7 +104,7 @@ class ModelHolder:
         except Exception as e:  # noqa: BLE001 (MLflow down/unreachable: keep serving)
             # "not_found": MLflow answered but the model or alias doesn't exist (wrong MODEL_ALIAS, deleted
             # alias). Not a registry outage: AIModelRegistryUnreachable only counts "error" (postmortem 2).
-            result = "not_found" if getattr(e, "error_code", "") == "RESOURCE_DOES_NOT_EXIST" else "error"
+            result = "not_found" if _is_not_found(e) else "error"
             POLLS.labels(result).inc()
             log.warning("registry check failed (%s: %s); keeping model %s", result, e,
                         getattr(self.current, "version", None))  # fmt: skip
