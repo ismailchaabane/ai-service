@@ -30,6 +30,13 @@ INFO.labels(version=VERSION).set(1)
 # exclude load tests, or every load test looks like drift (docs/load-test.md).
 TRAFFIC_SOURCES = ("user", "canary", "load-test")
 PREDICTIONS = Counter("ai_service_predictions_total", "Predictions", ["verdict", "reason", "source"])
+# Known-answer check: the canary (k6 generator) sends URLs whose right verdict is known, in the
+# X-Expected-Verdict header. The only production signal with labels: a bad model shows up here in minutes.
+CANARY = Counter(
+    "ai_service_canary_predictions_total", "Canary predictions with a known expected verdict",
+    ["expected", "verdict", "reason"],
+)  # fmt: skip
+VERDICTS = ("phishing", "legitimate")
 MODEL_ERRORS = Counter("ai_service_model_errors_total", "Predictions that failed inside the model")
 SCORES = Histogram(
     "ai_service_prediction_score", "Model score of model-scored URLs, load tests excluded (drift signal)",
@@ -101,7 +108,9 @@ def traffic_source(value: str | None) -> str:
 
 @app.post("/predict", response_model=PredictResponse)
 def predict(
-    req: PredictRequest, x_traffic_source: str | None = Header(default=None, include_in_schema=False)
+    req: PredictRequest,
+    x_traffic_source: str | None = Header(default=None, include_in_schema=False),
+    x_expected_verdict: str | None = Header(default=None, include_in_schema=False),
 ) -> PredictResponse:
     cur = model.current
     if cur is None:
@@ -121,6 +130,9 @@ def predict(
     INFERENCE.observe(time.perf_counter() - t)
     verdict = "phishing" if score > cur.threshold else "legitimate"
     PREDICTIONS.labels(verdict, reason, source).inc()
+    expected = (x_expected_verdict or "").strip().lower()
+    if source == "canary" and expected in VERDICTS:
+        CANARY.labels(expected, verdict, reason).inc()
     if reason == "model" and source != "load-test":
         SCORES.observe(score)
     return PredictResponse(

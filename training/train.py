@@ -245,9 +245,17 @@ def evaluate(
     )  # fmt: skip
 
 
-def train_all(df: pd.DataFrame, allow: frozenset, only: list[str] | None = None) -> tuple[dict, dict, dict]:
+def train_all(
+    df: pd.DataFrame, allow: frozenset, only: list[str] | None = None, shuffle_labels: bool = False
+) -> tuple[dict, dict, dict]:
     train, val, test = split(df)
     train_aug = augment(train)
+    if shuffle_labels:
+        # Chaos experiment (step 6, "bad model promoted"): the model learns nothing real. Training labels
+        # only; validation and test keep the true labels, so the gate sees how bad it is.
+        log.warning("CHAOS: training labels shuffled")
+        shuffled = np.random.default_rng(SEED).permutation(train_aug.label.to_numpy())
+        train_aug = train_aug.assign(label=shuffled)
     sizes = {"train_rows": len(train), "train_rows_augmented": len(train_aug), "val_rows": len(val),
              "test_rows": len(test), "test_phishing": int(test.label.sum())}  # fmt: skip
     log.info("split: %s", sizes)
@@ -277,6 +285,7 @@ def main() -> int:
     ap.add_argument("--no-mlflow", action="store_true", help="train and print metrics only")
     ap.add_argument("--no-promote", action="store_true", help="register, but never move the champion alias")
     ap.add_argument("--only", nargs="*", help="train only these candidates")
+    ap.add_argument("--chaos-shuffle-labels", action="store_true", help="chaos: train on shuffled labels")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -284,7 +293,7 @@ def main() -> int:
     log.info("data: %s", data_stats)
     allow = load_allowlist(args.allowlist)
     log.info("known-good list: %d site domains (Majestic top %d)", len(allow), ALLOWLIST_TOP_N)
-    models, results, sizes = train_all(df, allow, args.only)
+    models, results, sizes = train_all(df, allow, args.only, args.chaos_shuffle_labels)
     best = max(results.values(), key=lambda r: r.val_recall)
     log.info("best on validation: %s", best.name)
 
@@ -300,7 +309,8 @@ def main() -> int:
     with mlflow.start_run(run_name=f"train-{time.strftime('%Y%m%d-%H%M')}") as parent:
         mlflow.set_tags({"git_sha": os.environ.get("APP_VERSION", "dev"), "data_sha256": ZIP_SHA256,
                          "allowlist_sha256": MAJESTIC_SHA256,
-                         "best_candidate": best.name})  # fmt: skip
+                         "best_candidate": best.name,
+                         "chaos": "shuffled-labels" if args.chaos_shuffle_labels else "none"})  # fmt: skip
         mlflow.log_params({
             "data_source": args.data.split("?")[0], "allowlist_source": args.allowlist.split("?")[0],
             "allowlist_top_n": ALLOWLIST_TOP_N, "target_fpr": TARGET_FPR, "seed": SEED,

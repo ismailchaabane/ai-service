@@ -138,3 +138,24 @@ def test_model_error_is_counted():
         assert _metric("ai_service_model_errors_total") == before + 1
     finally:
         model._current = None
+
+
+def test_canary_known_answers_are_counted(loaded):
+    h = {"X-Traffic-Source": "canary", "X-Expected-Verdict": "phishing"}
+    client.post("/predict", json={"url": "https://login.evil.top"}, headers=h)  # right
+    client.post("/predict", json={"url": "https://fine.example.org"}, headers=h)  # wrong
+    text = client.get("/metrics").text
+    m = "ai_service_canary_predictions_total"
+    assert m + '{expected="phishing",reason="model",verdict="phishing"}' in text
+    assert m + '{expected="phishing",reason="model",verdict="legitimate"}' in text
+
+
+def test_expected_verdict_ignored_outside_canary_and_when_invalid(loaded):
+    before = client.get("/metrics").text.count('expected="legitimate"')
+    url = {"url": "https://a.example.org"}
+    client.post("/predict", json=url, headers={"X-Expected-Verdict": "legitimate"})
+    client.post(
+        "/predict", json={"url": "https://a.example.org"},
+        headers={"X-Traffic-Source": "canary", "X-Expected-Verdict": "maybe"},
+    )  # fmt: skip
+    assert client.get("/metrics").text.count('expected="legitimate"') == before
