@@ -34,7 +34,9 @@ MODEL_CREATED = Gauge(
     "When the served model version was registered (training time)",
 )
 LOADS = Counter("ai_service_model_loads_total", "Model loads", ["result"])  # ok | error
-POLLS = Counter("ai_service_model_polls_total", "Registry checks for a new champion", ["result"])
+POLLS = Counter(
+    "ai_service_model_polls_total", "Registry checks for a new champion", ["result"]
+)  # ok | not_found | error
 
 
 @dataclass(frozen=True)
@@ -92,9 +94,13 @@ class ModelHolder:
         try:
             mv = self._champion()
             POLLS.labels("ok").inc()
-        except Exception:  # noqa: BLE001 (MLflow down/unreachable: keep serving)
-            POLLS.labels("error").inc()
-            log.warning("registry check failed; keeping model %s", getattr(self.current, "version", None))
+        except Exception as e:  # noqa: BLE001 (MLflow down/unreachable: keep serving)
+            # "not_found": MLflow answered but the model or alias doesn't exist (wrong MODEL_ALIAS, deleted
+            # alias). Not a registry outage: AIModelRegistryUnreachable only counts "error" (postmortem 2).
+            result = "not_found" if getattr(e, "error_code", "") == "RESOURCE_DOES_NOT_EXIST" else "error"
+            POLLS.labels(result).inc()
+            log.warning("registry check failed (%s: %s); keeping model %s", result, e,
+                        getattr(self.current, "version", None))  # fmt: skip
             return
         cur = self.current
         if cur is not None and cur.version == str(mv.version):
