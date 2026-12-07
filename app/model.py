@@ -4,7 +4,8 @@
 * Every MODEL_POLL_SECONDS: ask MLflow which version the alias points to. If it changed (a new model passed
   the gate, or someone rolled back), load it and swap atomically. Requests never see a half-loaded model.
 * MLflow down: keep serving the model already in memory, count the failure, retry next poll. A pod that
-  starts while MLflow is down stays not-ready (no model to serve); running pods keep serving.
+  starts while MLflow is down is up but not ready (no model to serve) and retries every 15 s; running pods
+  keep serving.
 
 Models are skops files loaded with the allow-list in app/modelio.py (not the one stored in the model),
 and come only from our own registry (authenticated, the ``ai-service`` MLflow user can only read, only
@@ -121,13 +122,20 @@ class ModelHolder:
             )
 
     def start(self) -> None:
+        """Start polling in the background and return at once.
+
+        The first load runs in the poller thread, not here: when MLflow is down, a blocking first load kept
+        the HTTP server from starting, so the startup probe restarted the pod every 2 min and its metrics
+        never existed (AIModelNotLoaded couldn't fire; postmortem 5). Now the pod is up, not ready, and
+        exports ai_service_model_version 0 until a model is in memory.
+        """
         if not self.enabled:
             log.warning("MLFLOW_TRACKING_URI not set: no model, /predict answers 503")
             return
-        self.refresh()
 
         def loop():
-            # No model yet (MLflow was down at start): retry every 15 s, then settle to the normal poll.
+            self.refresh()
+            # No model yet (MLflow down at start): retry every 15 s, then settle to the normal poll.
             while not self._stop.wait(POLL_SECONDS if self.current else 15):
                 self.refresh()
 

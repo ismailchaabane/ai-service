@@ -91,3 +91,24 @@ def test_failed_load_keeps_previous_model(holder, monkeypatch):
     monkeypatch.setattr(holder, "_load", broken)
     holder.refresh()
     assert holder.current.version == "1"
+
+
+def test_start_returns_while_the_registry_hangs(monkeypatch):
+    # Postmortem 5: with MLflow down the first load blocked startup; the pod never served /health.
+    import threading
+    import time
+
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://mlflow.invalid:5000")
+    h = ModelHolder()
+    release = threading.Event()
+
+    def hang():  # MLflow not answering
+        release.wait(5)
+        raise ConnectionError("mlflow down")
+
+    monkeypatch.setattr(h, "_champion", hang)
+    t = time.perf_counter()
+    h.start()
+    assert time.perf_counter() - t < 0.5 and h.current is None
+    release.set()
+    h.stop()
