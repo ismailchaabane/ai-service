@@ -24,7 +24,7 @@ from prometheus_client import Counter, Gauge
 log = logging.getLogger("ai-service.model")
 
 MODEL_NAME = os.getenv("MODEL_NAME", "phishing-url-detector")
-MODEL_ALIAS = os.getenv("MODEL_ALIAS", "champoin")  # CHAOS step 6: deliberate typo
+MODEL_ALIAS = os.getenv("MODEL_ALIAS", "champion")
 POLL_SECONDS = float(os.getenv("MODEL_POLL_SECONDS", "300"))  # a promotion reaches pods within 5 min
 
 LOADED_VERSION = Gauge("ai_service_model_version", "Model version currently served (0 = none)")
