@@ -10,7 +10,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field
 
@@ -18,15 +18,21 @@ from app.features import MAX_URL_LENGTH, normalize_host
 from app.model import ModelHolder
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("ai-service")
 VERSION = os.getenv("APP_VERSION", "dev")  # set to the git SHA at build time
 
 REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "path", "status"])
 LATENCY = Histogram("http_request_duration_seconds", "HTTP request latency", ["method", "path"])
 INFO = Gauge("ai_service_info", "Build version", ["version"])
 INFO.labels(version=VERSION).set(1)
-PREDICTIONS = Counter("ai_service_predictions_total", "Predictions", ["verdict", "reason"])
+# Who sent the request, from the X-Traffic-Source header: "user" (default), "canary" (the steady k6
+# generator, a known mix of hosts) or "load-test" (random hosts). Model signals (verdict mix, scores) must
+# exclude load tests, or every load test looks like drift (docs/load-test.md).
+TRAFFIC_SOURCES = ("user", "canary", "load-test")
+PREDICTIONS = Counter("ai_service_predictions_total", "Predictions", ["verdict", "reason", "source"])
+MODEL_ERRORS = Counter("ai_service_model_errors_total", "Predictions that failed inside the model")
 SCORES = Histogram(
-    "ai_service_prediction_score", "Model score of model-scored URLs (drift signal)",
+    "ai_service_prediction_score", "Model score of model-scored URLs, load tests excluded (drift signal)",
     buckets=(0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99, 1.0),
 )  # fmt: skip
 INFERENCE = Histogram(
@@ -88,8 +94,15 @@ def root() -> dict:
     }
 
 
+def traffic_source(value: str | None) -> str:
+    value = (value or "user").strip().lower()
+    return value if value in TRAFFIC_SOURCES else "user"  # bounded label values
+
+
 @app.post("/predict", response_model=PredictResponse)
-def predict(req: PredictRequest) -> PredictResponse:
+def predict(
+    req: PredictRequest, x_traffic_source: str | None = Header(default=None, include_in_schema=False)
+) -> PredictResponse:
     cur = model.current
     if cur is None:
         raise HTTPException(status_code=503, detail="model not loaded yet")
@@ -97,12 +110,18 @@ def predict(req: PredictRequest) -> PredictResponse:
         host = normalize_host(req.url)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+    source = traffic_source(x_traffic_source)
     t = time.perf_counter()
-    ((score, reason),) = cur.detector.explain([host])
+    try:
+        ((score, reason),) = cur.detector.explain([host])
+    except Exception as e:  # a model bug must show up as a metric, not only as a 500 in the logs
+        MODEL_ERRORS.inc()
+        log.exception("model v%s failed on host %r", cur.version, host[:100])
+        raise HTTPException(status_code=500, detail="model error") from e
     INFERENCE.observe(time.perf_counter() - t)
     verdict = "phishing" if score > cur.threshold else "legitimate"
-    PREDICTIONS.labels(verdict, reason).inc()
-    if reason == "model":
+    PREDICTIONS.labels(verdict, reason, source).inc()
+    if reason == "model" and source != "load-test":
         SCORES.observe(score)
     return PredictResponse(
         host=host, score=round(score, 4), verdict=verdict, threshold=round(cur.threshold, 4),

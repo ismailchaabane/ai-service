@@ -90,10 +90,51 @@ def test_predict_rejects_bad_input(loaded, body):
 def test_predict_metrics(loaded):
     client.post("/predict", json={"url": "https://login.evil.top"})
     text = client.get("/metrics").text
-    assert 'ai_service_predictions_total{reason="model",verdict="phishing"}' in text
+    assert 'ai_service_predictions_total{reason="model",source="user",verdict="phishing"}' in text
     assert "ai_service_prediction_score_bucket" in text
     assert "ai_service_model_version 7.0" in text
 
 
 def test_ready_reports_model(loaded):
     assert client.get("/ready").json() == {"status": "ready", "model_version": "7"}
+
+
+def _metric(name: str) -> float:
+    """Value of an unlabelled metric (0 if absent)."""
+    for line in client.get("/metrics").text.splitlines():
+        if line.startswith(name + " "):
+            return float(line.split()[1])
+    return 0.0
+
+
+@pytest.mark.parametrize(
+    ("header", "source"), [("load-test", "load-test"), ("CANARY", "canary"), ("anything-else", "user")]
+)
+def test_predict_traffic_source_label(loaded, header, source):
+    client.post("/predict", json={"url": "https://login.evil.top"}, headers={"X-Traffic-Source": header})
+    text = client.get("/metrics").text
+    assert f'ai_service_predictions_total{{reason="model",source="{source}",verdict="phishing"}}' in text
+
+
+def test_load_test_traffic_not_in_score_histogram(loaded):
+    before = _metric("ai_service_prediction_score_count")
+    client.post("/predict", json={"url": "https://login.evil.top"}, headers={"X-Traffic-Source": "load-test"})
+    assert _metric("ai_service_prediction_score_count") == before
+    client.post("/predict", json={"url": "https://login.evil.top"})
+    assert _metric("ai_service_prediction_score_count") == before + 1
+
+
+class _BrokenModel:
+    def predict_proba(self, hosts):
+        raise RuntimeError("boom")
+
+
+def test_model_error_is_counted():
+    model.set(Loaded(PhishingDetector(_BrokenModel(), frozenset(), threshold=0.5), "8", 0.5, "broken"))
+    try:
+        before = _metric("ai_service_model_errors_total")
+        r = client.post("/predict", json={"url": "https://login.evil.top"})
+        assert r.status_code == 500
+        assert _metric("ai_service_model_errors_total") == before + 1
+    finally:
+        model._current = None
