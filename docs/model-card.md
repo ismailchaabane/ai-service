@@ -84,12 +84,18 @@ Otherwise the version stays registered with `gate=failed` and the reasons; produ
   (`app/modelio.py`), not the list stored inside the model, so a tampered artifact can't run code.
 - Only the training job's MLflow user can register versions; the service's user can only read.
 - Pods poll the registry every 5 min and swap models atomically; if MLflow is down they keep serving the
-  model in memory. **Rollback** = point `champion` at the previous version; pods follow within 5 minutes.
+  model in memory (a pod that starts while MLflow is down waits, not ready, instead of crash-looping).
+  **Rollback** = point `champion` at the previous version; pods follow within 5 minutes.
+- Chaos-tested: the gate refused a model trained on shuffled labels twice (test recall 0.010).
 
 ## Monitoring
 
 Production has no labels (nobody tells us which URLs were really phishing), so quality can't be measured
-live. What is measured (Grafana → *AI model*; alerts in `platform-infra`
+on real traffic. The one exception is a **canary with known answers**: the k6 generator sends URLs whose right
+verdict it knows (`X-Expected-Verdict`), and `AIModelCanaryWrong` (critical) fires when the model gets more
+than 20% of them wrong. In the "bad model" chaos experiment it caught a model trained on shuffled labels in
+12 minutes; the drift alert below would have needed hours. Load tests are excluded from every model signal
+(`X-Traffic-Source: load-test`). What else is measured (Grafana → *AI model*; alerts in `platform-infra`
 `clusters/prod/platform/monitoring/manifests/rules-ai-model.yaml`):
 
 - served version on every pod, model age (alert after 15 days without a new champion), load / registry failures;
